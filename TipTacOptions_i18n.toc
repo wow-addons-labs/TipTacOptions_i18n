@@ -1,0 +1,17 @@
+## Interface: 16001
+## Title: TipTacOptions i18n
+## Title-zhCN: TipTacOptions 中文本地化
+## Notes: Localization overlay for TipTacOptions
+## Notes-zhCN: TipTacOptions 设置界面简体中文
+## Author: Luomo
+## Version: 0.1.0
+## IconTexture: Interface\AddOns\TipTacOptions_i18n\media\tiptac_logo
+## Group: TipTac
+## Dependencies: TipTac, TipTacOptions
+## X-Category: Tooltip
+
+Locale_zhCN.lua
+Locale_zhCN_Labels.lua
+Locale_zhCN_Tips.lua
+Localization.lua
+Core.lua
