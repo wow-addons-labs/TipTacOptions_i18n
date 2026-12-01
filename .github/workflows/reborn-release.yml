@@ -1,0 +1,99 @@
+name: Bundle Reborn Release
+
+on:
+  schedule:
+    # 每天 02:17 UTC（北京时间 10:17）检查一次上游
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: reborn-release
+  cancel-in-progress: false
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve upstream release
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=$(gh api repos/frozn/TipTac/releases/latest --jq '.tag_name')
+          VERSION=${TAG#v}
+          VERSION=${VERSION%-release}
+          ASSET=$(gh api repos/frozn/TipTac/releases/latest --jq '([.assets[] | select(.name | endswith("-Forever.zip"))][0].browser_download_url) // ([.assets[] | select(.name | endswith(".zip"))][0].browser_download_url)')
+          if [ -z "$TAG" ] || [ -z "$VERSION" ] || [ -z "$ASSET" ] || [ "$ASSET" = "null" ]; then
+            echo "::error::无法解析上游 release 或 zip 资产"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this version is already released
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "reborn-v${{ steps.upstream.outputs.version }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download upstream zip
+        if: steps.check.outputs.exists == 'false'
+        run: curl -fsSL -o upstream.zip "${{ steps.upstream.outputs.asset }}"
+
+      - name: Build bundle
+        if: steps.check.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.upstream.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p staging
+          unzip -q upstream.zip -d staging
+          rm -f upstream.zip
+          test -d staging/TipTacOptions
+          test -f staging/TipTacOptions/TipTacOptions_Forever.toc
+          mkdir -p staging/TipTacOptions_i18n
+          cp -- *.lua *.toc staging/TipTacOptions_i18n/
+          test -f staging/TipTacOptions_i18n/TipTacOptions_i18n.toc
+          (cd staging && zip -qr "../TipTac-Reborn-${VERSION}-zhCN.zip" .)
+          ls -lh "TipTac-Reborn-${VERSION}-zhCN.zip"
+
+      - name: Create release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+          VERSION: ${{ steps.upstream.outputs.version }}
+        run: |
+          set -euo pipefail
+          ZIP="TipTac-Reborn-${VERSION}-zhCN.zip"
+          cat > release-notes.md <<EOF
+          上游版本：${TAG}
+          https://github.com/frozn/TipTac/releases/tag/${TAG}
+
+          包含：
+          - TipTac / TipTacItemRef / TipTacOptions / TipTacTalents（官方 TipTac Reborn ${TAG}，文件保持原样）
+          - TipTacOptions_i18n（设置界面简体中文本地化）
+
+          解压后把五个文件夹放进 Interface/AddOns。
+          EOF
+          gh release create "reborn-v${VERSION}" "$ZIP" \
+            --title "TipTac Reborn ${VERSION} + TipTacOptions_i18n" \
+            --notes-file release-notes.md \
+            --latest
+
+      - name: Skip notice
+        if: steps.check.outputs.exists == 'true'
+        run: echo "reborn-v${{ steps.upstream.outputs.version }} 已经发布过，跳过。"

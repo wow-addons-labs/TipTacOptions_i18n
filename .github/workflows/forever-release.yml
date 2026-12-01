@@ -1,0 +1,135 @@
+name: Bundle Forever Release
+
+on:
+  schedule:
+    # 每天 02:47 UTC（北京时间 10:47）检查一次 CurseForge 上游
+    - cron: "47 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: forever-release
+  cancel-in-progress: false
+
+env:
+  # CurseForge 项目：TipTac Forever（https://www.curseforge.com/wow/addons/tiptac-forever）
+  CF_MOD_ID: "1718401"
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve latest CurseForge file
+        id: cf
+        run: |
+          set -euo pipefail
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+          RESP=$(curl -fsSL -A "$UA" "https://www.curseforge.com/api/v1/mods/${CF_MOD_ID}/files?pageSize=50&index=0" || true)
+          if [ -z "$RESP" ]; then
+            # 备用元数据来源（CurseForge 网站 API 不可用时）
+            RESP=$(curl -fsSL "https://api.curse.tools/v1/cf/mods/${CF_MOD_ID}/files?pageSize=50&index=0" || true)
+          fi
+          if [ -z "$RESP" ]; then
+            echo "::error::无法读取 CurseForge 文件列表"
+            exit 1
+          fi
+          FILE=$(printf '%s' "$RESP" | jq -c '[.data[] | select(.releaseType == 1)][0] // ([.data[]][0])' 2>/dev/null || true)
+          if [ -z "$FILE" ] || [ "$FILE" = "null" ]; then
+            echo "::error::无法从 CurseForge 解析 TipTac Forever 的最新文件"
+            exit 1
+          fi
+          FILE_ID=$(printf '%s' "$FILE" | jq -r '.id')
+          FILE_NAME=$(printf '%s' "$FILE" | jq -r '.fileName')
+          if [ -z "$FILE_ID" ] || [ -z "$FILE_NAME" ] || [ "$FILE_ID" = "null" ]; then
+            echo "::error::CurseForge 最新文件缺少 id 或 fileName"
+            exit 1
+          fi
+          {
+            echo "file_id=$FILE_ID"
+            echo "file_name=$FILE_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Download upstream zip
+        env:
+          FILE_ID: ${{ steps.cf.outputs.file_id }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -o upstream.zip "https://www.curseforge.com/api/v1/mods/${CF_MOD_ID}/files/${FILE_ID}/download"
+          test -s upstream.zip
+
+      - name: Extract and resolve version
+        id: base
+        run: |
+          set -euo pipefail
+          mkdir -p staging
+          unzip -q upstream.zip -d staging
+          rm -f upstream.zip
+          test -d staging/TipTacOptions
+          test -f staging/TipTacOptions/TipTacOptions.toc
+          VERSION=$(sed -n 's/^## Version:[[:space:]]*//p' staging/TipTacOptions/TipTacOptions.toc | head -n1 | tr -d '\r')
+          if [ -z "$VERSION" ]; then
+            echo "::error::无法从上游客户端解析版本号"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this version is already released
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "forever-v${{ steps.base.outputs.version }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Add localization overlay
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          mkdir -p staging/TipTacOptions_i18n
+          cp -- *.lua *.toc staging/TipTacOptions_i18n/
+          test -f staging/TipTacOptions_i18n/TipTacOptions_i18n.toc
+
+      - name: Build bundle
+        if: steps.check.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.base.outputs.version }}
+        run: |
+          set -euo pipefail
+          (cd staging && zip -qr "../TipTac-Forever-${VERSION}-zhCN.zip" .)
+          ls -lh "TipTac-Forever-${VERSION}-zhCN.zip"
+
+      - name: Create release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.base.outputs.version }}
+          FILE_ID: ${{ steps.cf.outputs.file_id }}
+          FILE_NAME: ${{ steps.cf.outputs.file_name }}
+        run: |
+          set -euo pipefail
+          ZIP="TipTac-Forever-${VERSION}-zhCN.zip"
+          cat > release-notes.md <<EOF
+          上游文件：${FILE_NAME}
+          https://www.curseforge.com/wow/addons/tiptac-forever/files/${FILE_ID}
+
+          包含：
+          - TipTac / TipTacItemRef / TipTacOptions / TipTacTalents（TipTac Forever 上游，文件保持原样）
+          - TipTacOptions_i18n（设置界面简体中文本地化）
+
+          解压后把五个文件夹放进 Interface/AddOns。
+          EOF
+          gh release create "forever-v${VERSION}" "$ZIP" \
+            --title "TipTac Forever ${VERSION} + TipTacOptions_i18n" \
+            --notes-file release-notes.md
+
+      - name: Skip notice
+        if: steps.check.outputs.exists == 'true'
+        run: echo "forever-v${{ steps.base.outputs.version }} 已经发布过，跳过。"
